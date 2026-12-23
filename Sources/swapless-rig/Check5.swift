@@ -61,7 +61,7 @@ enum Check5 {
     /// The precondition: running from LaunchServices, newer than its executable, identical to the
     /// repo-root bundle, which is newer than Package.swift and every file under Sources/.
     static func installedApp(_ rig: Rig) -> (pid: Int32?, why: String?) {
-        let stale = "installed app is stale: run ./scripts/make-app.sh release --adhoc"
+        let stale = "installed app is stale: run ./scripts/make-app.sh release"
         let procs = ProcessTable.read().filter { $0.euid == rig.uid && ProcessTable.executablePath(pid: $0.pid) == installed }
         guard procs.count == 1, let p = procs.first else { return (nil, "\(stale) (\(procs.count) installed instances running)") }
         guard p.ppid == 1 else { return (nil, "\(stale) (ppid \(p.ppid), not launched by LaunchServices)") }
@@ -514,9 +514,11 @@ final class Check5c: @unchecked Sendable {
         if let startError { return .fail("5c: engine didn't start: \(startError)") }
         guard let e = engine else { return .fail("5c: no engine") }
         var problems: [String] = []
-        let tracked = e.child.events("quitStatus").map(\.obj).first { ($0["tracked"] as? Int ?? 0) >= 1 }
-        let firstStatusT = e.child.events("quitStatus").first?.t
-        if tracked == nil || (firstStatusT.map { $0 - started > 30 } ?? true) {
+        // A stale installed app ends check 5 at once, so the line may not be here yet: wait out
+        // what is left of the 30 s (none is left after a full window; lines already in still count).
+        let status = e.child.waitEvent("quitStatus", timeout: max(0, started + 30 - now())) { ($0["tracked"] as? Int ?? 0) >= 1 }
+        let tracked = status?.obj
+        if (status.map { e.child.lines()[$0.index].t - started > 30 }) ?? true {
             problems.append("no quitStatus with tracked ≥ 1 within 30 s")
         }
         let deadline = started + Self.warmup + Self.window + 60

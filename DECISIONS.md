@@ -16,6 +16,42 @@ the owner if it's wrong?":
 `/ship-task` step 3 checks these on every shipment. Discretionary entries stay welcome —
 the triggers are a floor, not a ceiling.
 
+## 2026-12-23 · Quit on close: every attempt has an id, and the settings are read again at the send
+
+**Where it came from:** a whole-repo review (GPT-6.3-Astra, then each finding checked against the
+code). Three ways a quit could go out when it shouldn't. No such quit is known to have happened;
+all three were found by reading, and the first two reproduced in `swift test`.
+
+- **A cancelled countdown could decide the next one.** The watcher never cancels a scheduled
+  read, and the tracker only asked "is any countdown pending?". Close, reopen, close again within
+  5 s: the quit came 1.5 s after the second close, or 0.4 s when the reopening fell between the
+  decide and confirm reads. Now decide and confirm reads carry their attempt's id.
+- **A close during a pause was queued.** The spec already said "nothing is queued across a
+  pause", but the pause was only checked at the decide read, by then often over. Now the trigger is
+  dropped, and a pause makes earlier settle reads stale.
+- **The settings were read before the footprint sweep, not after.** `commitQuit` now runs the
+  gate again and writes the row in one step on the engine queue, after one more window read.
+
+**Accepted:** an app whose last window closes *during* a pause stays open until its next trigger.
+Between the row and `terminate()` there is still one hop to the main thread, with no re-check: the
+main thread would have to wait for the engine queue, which can be busy for a whole `top` run in
+fallback mode.
+
+**Rig:** check 5c read its status as soon as check 5 ended, so a stale installed app failed it too.
+It now waits out the 30 s. The stale-app message no longer suggests `--adhoc`, which would replace
+the self-signed identity.
+
+**Open, before this merges: check 9 has not passed in one run** (2026-12-23, owner present). Two
+runs, 12 of 13 scenarios each, a different one failing each time:
+- `close-menu`: the test app never closed its window after the rig's command, so Swapless had
+  nothing to act on. The same miss is noted under the 2026-11-06 runs; cause still unknown.
+- `helpers`: decided and recorded, then `not-sent`; the app stayed open. macOS logged no quit event
+  for it, so either the same-app check on the main thread or `terminate()` itself said no. The log
+  doesn't say which. This step is the same as on `main`, but the branch isn't ruled out as a factor.
+
+**Also found, not fixed:** interrupting the rig (Ctrl-C, SIGTERM) crashes its signal handler before
+the cleanup, so test processes can be left running.
+
 ## 2026-11-17 · Idle CPU: AppKit kept Swapless subscribed to every mouse move after the menu closed
 
 **Trigger:** "a shipped build exceeded its own overhead budget". The menu read `1.89–1.97 % CPU

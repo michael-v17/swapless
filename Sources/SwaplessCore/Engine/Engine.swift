@@ -1067,40 +1067,66 @@ public final class Engine: @unchecked Sendable {
         }
     }
 
+    /// The last look before a live quit (T6): the gate again, on the engine queue, with the
+    /// settings as they are now, then the row, with nothing in between. The confirm read is
+    /// older than this by a footprint sweep, long enough for the owner to turn the option off or
+    /// add the app to Never quit. The tracker already applied `disarmed` and the rate limit.
+    public func commitQuit(_ gate: GateInput, bundleId: String, name: String, beforeMB: Double) -> QuitCommit {
+        queue.sync {
+            reloadRules(force: false)
+            var g = gate
+            g.env.settings = rules.quit
+            g.env.observeOnly = observeOnly
+            g.env.historyOn = historyOn
+            switch QuitGate.evaluate(g) {
+            case .skip(let reason): return .refused(reason)
+            case .dryRun: return .refused("dry-run")
+            case .quit: break
+            }
+            guard let id = insertQuit(pid: g.app.pid, bundleId: bundleId, name: name, beforeMB: beforeMB,
+                                      dryRun: false, at: g.now) else { return .refused("history-off") }
+            return .commit(id: id)
+        }
+    }
+
     /// Writes the quit row first (no row, no quit: T6 `history-off`). nil when history is off,
     /// the engine is observe-only, or the insert failed.
     public func recordQuit(pid: Int32, bundleId: String, name: String, beforeMB: Double, dryRun: Bool,
                            at now: Double) -> Int64? {
-        queue.sync {
-            guard !observeOnly, let h = history, h.isOn else { return nil }
-            let outcome = dryRun ? "dry-run" : "pending"
-            guard let id = h.insertAction(ts: now, ruleId: QuitDisplay.ruleId, target: bundleId, pids: [pid],
-                                          beforeMB: beforeMB, outcome: outcome, dryRun: dryRun) else {
-                historyOff(h.error ?? "insert failed")
-                return nil
-            }
-            sink.log(.actions, "action id=\(id) rule=\(QuitDisplay.ruleId) target=\(bundleId) app=\"\(name)\" pids=[\(pid)] beforeMB=\(String(format: "%.1f", beforeMB)) dryRun=\(dryRun) outcome=\(outcome)")
-            sink.emit("action", .object([
-                ("type", .string("action")),
-                ("t", .double(now)),
-                ("actionId", .int(id)),
-                ("ruleId", .string(QuitDisplay.ruleId)),
-                ("target", .string(bundleId)),
-                ("pids", .array([.i(pid)])),
-                ("beforeMB", .double(beforeMB)),
-                ("dryRun", .bool(dryRun)),
-                ("outcome", .string(outcome)),
-                ("app", .string(name)),
-            ]))
-            recentActions.append(ActionRow(id: id, ts: now, ruleId: QuitDisplay.ruleId, target: bundleId, pids: [pid],
-                                           beforeMB: beforeMB, afterMB: nil, outcome: outcome, dryRun: dryRun,
-                                           wsBeforeMB: nil, wsAfterMB: nil))
-            quitNames[id] = name
-            if !dryRun { openQuits.insert(id) }
-            recomputeActivity()
-            sendState()
-            return id
+        queue.sync { insertQuit(pid: pid, bundleId: bundleId, name: name, beforeMB: beforeMB, dryRun: dryRun, at: now) }
+    }
+
+    /// On the engine queue.
+    private func insertQuit(pid: Int32, bundleId: String, name: String, beforeMB: Double, dryRun: Bool,
+                            at now: Double) -> Int64? {
+        guard !observeOnly, let h = history, h.isOn else { return nil }
+        let outcome = dryRun ? "dry-run" : "pending"
+        guard let id = h.insertAction(ts: now, ruleId: QuitDisplay.ruleId, target: bundleId, pids: [pid],
+                                      beforeMB: beforeMB, outcome: outcome, dryRun: dryRun) else {
+            historyOff(h.error ?? "insert failed")
+            return nil
         }
+        sink.log(.actions, "action id=\(id) rule=\(QuitDisplay.ruleId) target=\(bundleId) app=\"\(name)\" pids=[\(pid)] beforeMB=\(String(format: "%.1f", beforeMB)) dryRun=\(dryRun) outcome=\(outcome)")
+        sink.emit("action", .object([
+            ("type", .string("action")),
+            ("t", .double(now)),
+            ("actionId", .int(id)),
+            ("ruleId", .string(QuitDisplay.ruleId)),
+            ("target", .string(bundleId)),
+            ("pids", .array([.i(pid)])),
+            ("beforeMB", .double(beforeMB)),
+            ("dryRun", .bool(dryRun)),
+            ("outcome", .string(outcome)),
+            ("app", .string(name)),
+        ]))
+        recentActions.append(ActionRow(id: id, ts: now, ruleId: QuitDisplay.ruleId, target: bundleId, pids: [pid],
+                                       beforeMB: beforeMB, afterMB: nil, outcome: outcome, dryRun: dryRun,
+                                       wsBeforeMB: nil, wsAfterMB: nil))
+        quitNames[id] = name
+        if !dryRun { openQuits.insert(id) }
+        recomputeActivity()
+        sendState()
+        return id
     }
 
     /// `ok`, `refused` or `not-sent` (T9).

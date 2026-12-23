@@ -334,10 +334,10 @@ final class WindowWatcher: @unchecked Sendable {
         switch note {
         case kAXUIElementDestroyedNotification:
             cpu[pid] = 0
-            handle(tracker.trigger(pid, .destroyed, at: now))
+            handle(tracker.trigger(pid, .destroyed, pause: currentPause, at: now))
         case kAXApplicationDeactivatedNotification:
             cpu[pid] = 0
-            handle(tracker.trigger(pid, .deactivated, at: now))
+            handle(tracker.trigger(pid, .deactivated, pause: currentPause, at: now))
         case kAXWindowCreatedNotification, kAXWindowDeminiaturizedNotification:
             if let o = observers[pid] {
                 _ = AXObserverAddNotification(o.observer, element, kAXUIElementDestroyedNotification as CFString, o.box.toOpaque())
@@ -518,23 +518,30 @@ final class WindowWatcher: @unchecked Sendable {
         emit(d)
     }
 
-    /// The row first, then the app's own Quit on the main thread (T6, T9).
+    /// The footprint sweep, a last look at the windows and the settings, the row, then the app's
+    /// own Quit on the main thread (T6, T9).
     private func quit(pid: Int32, bundleId: String, name: String) {
         guard var d = heldQuit.removeValue(forKey: pid) else { return }
-        guard let app = apps[pid], app.bundleIdentifier == bundleId, !app.isTerminated else {
+        func skip(_ reason: String) {
             d.verdict = .skip
-            d.reason = "gone"
+            d.reason = reason
             emit(d)
-            return
         }
+        guard let app = apps[pid], app.bundleIdentifier == bundleId, !app.isTerminated else { return skip("gone") }
         let (mb, fpCpu) = engine.groupFootprintMB(pid: pid)
         cpu[pid, default: 0] += fpCpu
-        guard let id = engine.recordQuit(pid: pid, bundleId: bundleId, name: name, beforeMB: mb ?? 0,
-                                         dryRun: false, at: Self.now()) else {
-            d.verdict = .skip
-            d.reason = "history-off"
-            emit(d)
-            return
+        // The sweep took a while and this thread ran no event meanwhile: a window may be back.
+        let c0 = threadCpuMs()
+        let v = WindowVerdict.evaluate(reading(pid), closed: tracker.closedMarks(pid))
+        cpu[pid, default: 0] += threadCpuMs() - c0
+        guard watching else { return skip("untrusted") }  // trust lost during the read
+        if let e = v.error { return skip(e) }
+        if v.alive > 0 { return skip("cancelled-window") }
+        let gate = GateInput(env: environment(view), app: facts(app), now: Self.now())
+        let id: Int64
+        switch engine.commitQuit(gate, bundleId: bundleId, name: name, beforeMB: mb ?? 0) {
+        case .refused(let reason): return skip(reason)
+        case .commit(let i): id = i
         }
         emit(d)
         let launch = app.launchDate

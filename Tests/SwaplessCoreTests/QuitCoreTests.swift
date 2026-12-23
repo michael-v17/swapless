@@ -196,19 +196,26 @@ struct QuitTrackerTests {
         return t
     }
 
+    /// A trigger at `t0` and its settle read, with the purpose the tracker asked for.
+    func settled(_ t: QuitTracker, _ kind: QuitTrigger = .destroyed, at t0: Double) -> [TrackerOutput] {
+        let out = t.trigger(pid, kind, at: t0)
+        guard let p = reads(out).first?.1 else { return out }
+        return t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: p, at: t0 + 0.3)
+    }
+
     /// Close at `t0`, then settle, decide, confirm with the given readings.
     func closeAndRun(_ t: QuitTracker, at t0: Double, settle: String = "notes-closed", decide: String = "notes-closed",
                      confirm: String = "notes-closed", env e: QuitEnvironment? = nil) -> [TrackerOutput] {
         let e = e ?? env
         var out = t.trigger(pid, .destroyed, at: t0)
         #expect(reads(out).first?.0 == t0 + 0.3)
-        out += t.reading(pid, QuitFixtures.reading(settle), facts: facts, env: e, purpose: .settle(.destroyed, triggerAt: t0), at: t0 + 0.3)
-        guard reads(out).contains(where: { $0.1 == .decide }) else { return out }
+        out += t.reading(pid, QuitFixtures.reading(settle), facts: facts, env: e, purpose: reads(out)[0].1, at: t0 + 0.3)
+        guard reads(out).count == 2 else { return out }
         #expect(reads(out).last?.0 == t0 + 5.0)
-        out += t.reading(pid, QuitFixtures.reading(decide), facts: facts, env: e, purpose: .decide, at: t0 + 5.0)
-        guard reads(out).contains(where: { $0.1 == .confirm }) else { return out }
+        out += t.reading(pid, QuitFixtures.reading(decide), facts: facts, env: e, purpose: reads(out)[1].1, at: t0 + 5.0)
+        guard reads(out).count == 3 else { return out }
         #expect(reads(out).last?.0 == t0 + 5.5)
-        out += t.reading(pid, QuitFixtures.reading(confirm), facts: facts, env: e, purpose: .confirm, at: t0 + 5.5)
+        out += t.reading(pid, QuitFixtures.reading(confirm), facts: facts, env: e, purpose: reads(out)[2].1, at: t0 + 5.5)
         return out
     }
 
@@ -261,11 +268,10 @@ struct QuitTrackerTests {
 
     @Test func windowCreatedDuringPendingCancels() {
         let t = armed()
-        _ = t.trigger(pid, .destroyed, at: 200)
-        _ = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: .settle(.destroyed, triggerAt: 200), at: 200.3)
+        let first = settled(t, at: 200)
         let out = t.windowCreated(pid, at: 202)
         #expect(decisions(out).first?.reason == "cancelled-window")
-        let late = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: .decide, at: 205)
+        let late = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: reads(first)[0].1, at: 205)
         #expect(late.isEmpty)
     }
 
@@ -297,24 +303,21 @@ struct QuitTrackerTests {
 
     @Test func pauseCancelsPending() {
         let t = armed()
-        _ = t.trigger(pid, .destroyed, at: 200)
-        _ = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: .settle(.destroyed, triggerAt: 200), at: 200.3)
+        let first = settled(t, at: 200)
         let out = t.cancelAll(reason: "asleep", at: 201)
         #expect(decisions(out).map(\.reason) == ["asleep"])
-        #expect(t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: .decide, at: 205).isEmpty)
+        #expect(t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: reads(first)[0].1, at: 205).isEmpty)
     }
 
     @Test func goneDuringGrace() {
         let t = armed()
-        _ = t.trigger(pid, .destroyed, at: 200)
-        _ = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: .settle(.destroyed, triggerAt: 200), at: 200.3)
+        _ = settled(t, at: 200)
         #expect(decisions(t.untrack(pid, at: 202)).map(\.reason) == ["gone"])
     }
 
     @Test func deactivationIsABackstopOnlyWhenArmedAndNotPending() {
         let t = armed()
-        #expect(reads(t.trigger(pid, .deactivated, at: 200)).count == 1)
-        _ = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: .settle(.deactivated, triggerAt: 200), at: 200.3)
+        #expect(reads(settled(t, .deactivated, at: 200)).count == 1)
         #expect(t.trigger(pid, .deactivated, at: 201).isEmpty)
     }
 
@@ -331,12 +334,10 @@ struct QuitTrackerTests {
     @Test func timing() {
         // 4.99 s: no decide read yet; the decide read is scheduled at exactly +5.0, confirm +5.5.
         let t = armed()
-        _ = t.trigger(pid, .destroyed, at: 200)
-        let settle = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env,
-                               purpose: .settle(.destroyed, triggerAt: 200), at: 200.3)
+        let settle = settled(t, at: 200)
         #expect(reads(settle).map(\.0) == [205.0])
         #expect(!reads(settle).contains { $0.0 < 205.0 })
-        let decide = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: .decide, at: 205)
+        let decide = t.reading(pid, QuitFixtures.reading("notes-closed"), facts: facts, env: env, purpose: reads(settle)[0].1, at: 205)
         #expect(reads(decide).map(\.0) == [205.5])
     }
 
@@ -350,9 +351,9 @@ struct QuitTrackerTests {
             _ = t.track(f, at: t0 - 50)
             _ = t.reading(p, QuitFixtures.reading("notes-open"), facts: f, env: env, purpose: .arm, at: t0 - 50)
             var out = t.trigger(p, .destroyed, at: t0)
-            out += t.reading(p, QuitFixtures.reading("notes-closed"), facts: f, env: env, purpose: .settle(.destroyed, triggerAt: t0), at: t0 + 0.3)
-            out += t.reading(p, QuitFixtures.reading("notes-closed"), facts: f, env: env, purpose: .decide, at: t0 + 5)
-            out += t.reading(p, QuitFixtures.reading("notes-closed"), facts: f, env: env, purpose: .confirm, at: t0 + 5.5)
+            for dt in [0.3, 5, 5.5] {
+                out += t.reading(p, QuitFixtures.reading("notes-closed"), facts: f, env: env, purpose: reads(out).last!.1, at: t0 + dt)
+            }
             quits += terminates(out)
             lastReason = decisions(out).last?.reason ?? ""
             if i == 3 { #expect(lastReason == "rate-limit") }
@@ -387,6 +388,7 @@ struct QuitPropertyTests {
             var lastVerdict: [Int32: Verdict] = [:]
             var closed: [Int32: Set<UInt32>] = [:]
             var now = 1000.0
+            var lastPause = -Double.infinity
             var queue: [(Int32, Double, ReadPurpose)] = []
             for p in Int32(1)...Int32(3) {
                 let f = AppFacts(pid: p, bundleId: wall(0.1, &rng) ? nil : (benign && chance(0.6, &rng) ? "com.apple.Notes" : pick(bundles, &rng)),
@@ -414,7 +416,9 @@ struct QuitPropertyTests {
                 switch roll {
                 case ..<0.25: out = t.trigger(p, chance(0.8, &rng) ? .destroyed : .deactivated, at: now)
                 case ..<(benign ? 0.27 : 0.4): out = t.windowCreated(p, at: now)
-                case ..<(benign ? 0.28 : 0.45): out = t.cancelAll(reason: "locked", at: now)
+                case ..<(benign ? 0.28 : 0.45):
+                    out = t.cancelAll(reason: "locked", at: now)
+                    lastPause = now
                 default:
                     // Run the earliest due read with a random reading.
                     queue.sort { $0.1 < $1.1 }
@@ -444,7 +448,9 @@ struct QuitPropertyTests {
                                 guard case let .terminate(tp, bundle, _) = o else { continue }
                                 terminations += 1
                                 let f = facts[tp]!
-                                #expect(pu == .confirm)
+                                if case .confirm = pu {} else { Issue.record("terminate on \(pu)") }
+                                // Nothing is queued across a pause (T7): the whole attempt came after it.
+                                #expect(now - lastPause >= QuitTiming.grace + QuitTiming.confirm)
                                 #expect(bundle != "com.apple.finder")
                                 #expect(!env.settings.neverQuitIds.contains(bundle))
                                 #expect(env.settings.isActive && !env.observeOnly && env.historyOn && env.trusted)
