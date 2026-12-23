@@ -42,6 +42,12 @@ public struct QuitEngineView: Sendable, Equatable {
     }
 }
 
+/// `Engine.commitQuit`: the row is written and the quit may be sent, or why not.
+public enum QuitCommit: Sendable, Equatable {
+    case commit(id: Int64)
+    case refused(String)
+}
+
 /// The newest quit row, for the menu's `Last quit` status.
 public struct QuitActionDisplay: Sendable, Equatable {
     public var ts: Double

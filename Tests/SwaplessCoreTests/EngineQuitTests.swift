@@ -48,6 +48,42 @@ struct EngineQuitTests {
         #expect(rows.first?.afterMB == nil)
     }
 
+    func gate(_ e: Engine, now: Double) -> GateInput {
+        GateInput(env: QuitEnvironment(settings: e.currentQuitView().settings),
+                  app: AppFacts(pid: 4242, bundleId: "com.apple.Notes", name: "Notes", launchTime: now - 3600), now: now)
+    }
+
+    @Test func commitWritesTheRowWhenNothingChanged() throws {
+        let dir = makeTempDir()
+        let e = try engine(dir, rules: v2On)
+        e.prepareForTests()
+        let now = Date().timeIntervalSince1970
+        guard case .commit = e.commitQuit(gate(e, now: now), bundleId: "com.apple.Notes", name: "Notes", beforeMB: 312) else {
+            Issue.record("refused")
+            return
+        }
+        #expect(HistoryStore(stateDir: dir, currentRuleIds: [], now: now).actions(since: now - 60).map(\.outcome) == ["pending"])
+    }
+
+    /// The owner changes their mind after the confirm read, during the footprint sweep: no row,
+    /// so no quit.
+    @Test(arguments: [
+        ("never-quit", #"{"version":2,"rules":[],"quitOnLastWindow":{"enabled":true},"apps":[{"bundleId":"com.apple.Notes","name":"Notes","neverQuit":true}]}"#),
+        ("option-off", #"{"version":2,"rules":[],"quitOnLastWindow":{"enabled":false},"apps":[]}"#),
+        ("rules-invalid", "{"),
+    ])
+    func commitRefusesOnSettingsChangedAfterTheConfirmRead(reason: String, rules: String) throws {
+        let dir = makeTempDir()
+        let e = try engine(dir, rules: v2On)
+        e.prepareForTests()
+        let now = Date().timeIntervalSince1970
+        let g = gate(e, now: now)
+        #expect(QuitGate.evaluate(g) == .quit)
+        try Data(rules.utf8).write(to: RulesFile.url(in: dir))
+        #expect(e.commitQuit(g, bundleId: "com.apple.Notes", name: "Notes", beforeMB: 312) == .refused(reason))
+        #expect(HistoryStore(stateDir: dir, currentRuleIds: [], now: now).actions(since: now - 60).isEmpty)
+    }
+
     @Test func aDryRunRowIsNotCountedAndNotTheLastQuit() throws {
         let dir = makeTempDir()
         let e = try engine(dir, rules: v2On)

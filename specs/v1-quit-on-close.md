@@ -230,8 +230,13 @@ WhatsApp and two Safari web apps running windowless right now.
 **T6 · The only path to a quit.**
 1. A pure `QuitGate.evaluate` returns `.quit` at **both** the 5.0 s read and the 0.5 s
    confirm.
-2. Only then does `WindowWatcher` call `QuitSender.terminate(pid:)`.
-3. The live sender is the **only** `NSRunningApplication.terminate()` call in `Sources/`, the
+2. Then, after the footprint sweep (T9), `WindowWatcher` reads the app's windows once more, and
+   `Engine.commitQuit` runs the gate again with the settings as they are now and writes the row,
+   in one step on the engine queue. A window that is back (`cancelled-window`), a failed read or
+   any gate reason means no row and no quit. *(Added 2026-12-23: the sweep left a gap in which a
+   new `Never quit` entry was missed.)*
+3. Only then does it call `QuitSender.terminate(pid:)`.
+4. The live sender is the **only** `NSRunningApplication.terminate()` call in `Sources/`, the
    normal ⌘Q path, so the app may ask to save.
 
 There is no `forceTerminate()` anywhere in `Sources/`. The gate's checks, in order; the first
@@ -270,6 +275,10 @@ reappeared during the grace).
   `com.apple.screenIsLocked` / `…Unlocked` notifications) and display reconfiguration all cancel
   pending decisions. Their reason is logged. After wake and unlock, every tracked app is
   re-enumerated. Nothing is queued across a pause.
+- *(Made explicit 2026-12-23.)* A trigger during a sleep, lock or display-change pause is dropped
+  and logged with the pause's reason. A settle read asked for before a pause starts no countdown
+  after it. A settle read during a pause, or with Stage Manager on, leaves no closed marks. The
+  next trigger after the pause starts from zero.
 - **Option off, or untrusted:** no AX observers exist at all, so the cost is zero. Turning the
   option on (trusted) registers observers on every running Dock app. Turning it off removes them
   all.
@@ -337,7 +346,7 @@ the next launch, as today).
 **T12 · Cost.**
 - Off (the default): nothing new runs.
 - On: purely event-driven, with no polling. A decision costs:
-  - two to four AX reads;
+  - two to four AX reads, plus one per actual quit (T6 step 2);
   - one `CGWindowListCopyWindowInfo` per read;
   - SkyLight Space lookups for that pid's layer-0 windows;
   - one footprint sweep (~25 ms, the v1-menu-today number) per actual quit.
@@ -443,6 +452,8 @@ the next launch, as today).
        then `disarmed`.
     5. `.dryRun` → `decision` with `dry-run`, no terminate, and the app is disarmed the same
        way.
+    5b. Scheduled reads are never cancelled, so each decide and confirm read carries its
+       attempt's id, and one left over from a cancelled attempt decides nothing *(2026-12-23)*.
     6. A trigger while pending only adds closed marks at its own +0.3 s read. The original
        deadline stays.
   - A reading whose AX list shows ≥ 1 (A) window re-arms the app and clears `disarmed`. An id
